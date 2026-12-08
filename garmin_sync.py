@@ -7,18 +7,22 @@ from mechanics import store
 BASE='https://personal.connectapi.garmin.com'
 TOKEN='/personalapitoken-service/personal-api/personal-api-key/token'
 
+def authenticate(s, key):
+    r=s.post(BASE+TOKEN,headers={'Authorization':'ApiKey '+key,'Accept':'*/*'},timeout=30)
+    r.raise_for_status(); token=r.text.strip()
+    if token.startswith('{'):
+        payload=r.json(); token=payload.get('access_token') or payload.get('accessToken')
+    if not token: raise ValueError('No token received')
+    return {'Authorization':'Bearer '+token,'Accept':'application/json'}
+
+
 def sync(key, directory, start_date, end_date, max_runs=100, progress=lambda x:None):
     directory=Path(directory); directory.mkdir(parents=True,exist_ok=True)
     index=directory/'synced.json'
     seen=set(json.loads(index.read_text())) if index.exists() else set()
     count=0; failures=[]; inspected=0; offset=0
     with requests.Session() as s:
-        r=s.post(BASE+TOKEN,headers={'Authorization':'ApiKey '+key,'Accept':'*/*'},timeout=30)
-        r.raise_for_status(); token=r.text.strip()
-        if token.startswith('{'):
-            payload=r.json(); token=payload.get('access_token') or payload.get('accessToken')
-        if not token: raise ValueError('No token received')
-        headers={'Authorization':'Bearer '+token,'Accept':'application/json'}
+        headers = authenticate(s, key)
         while inspected<max_runs:
             limit=min(50,max_runs-inspected)
             r=s.get(BASE+'/activitylist-service/activities/search/activities',headers=headers,params={'start':offset,'limit':limit,'activityType':'running','startDate':str(start_date),'endDate':str(end_date)},timeout=45)
