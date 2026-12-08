@@ -1,11 +1,42 @@
 """Local Garmin FIT ingestion and pace-matched mechanics analysis."""
 from __future__ import annotations
-import hashlib, io, math, zipfile
+import hashlib, io, json, math, zipfile
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 import pandas as pd
 
 METRICS = {'cadence_spm':'Cadence (steps/min)', 'step_m':'Stride length (m/step)', 'vo_cm':'Vertical oscillation (cm)', 'vr_pct':'Vertical ratio (%)', 'gct_ms':'Ground contact time (ms)', 'balance_pct':'GCT balance (recorded %)', 'hr_bpm':'Heart rate (bpm)', 'power_w':'Power (W)'}
 MILE = 1609.344
+
+
+def load_run_annotations(directory):
+    annotations = {}
+    for path in Path(directory).glob('*.annotation.json'):
+        run_id = path.name.removesuffix('.annotation.json')
+        annotations[run_id] = json.loads(path.read_text(encoding='utf-8'))
+    return annotations
+
+
+def save_run_annotation(directory, run_id, name, is_race, shoe='', route='', *, effort=None, effort_note=''):
+    update_annotation(directory, run_id, name=name.strip(), is_race=is_race, shoe=shoe.strip(),
+                      route=route.strip(), effort=effort, effort_note=effort_note.strip())
+
+
+def update_annotation(directory, run_id, **changes):
+    effort = changes.get('effort')
+    if effort is not None and (type(effort) is not int or not 1 <= effort <= 10):
+        raise ValueError('Effort must be a whole number from 1 to 10.')
+    directory = Path(directory)
+    target = directory / f'{run_id}.annotation.json'
+    existing = json.loads(target.read_text(encoding='utf-8')) if target.exists() else {}
+    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=directory, delete=False) as temp:
+        temp_path = Path(temp.name)
+        try:
+            json.dump({**existing, **changes}, temp)
+            temp.close()
+            temp_path.replace(target)
+        finally:
+            temp_path.unlink(missing_ok=True)
 
 def number(value):
     try:
@@ -64,6 +95,41 @@ def store(raw, directory):
     if not paths: raise ValueError('No FIT activity found in file')
     return paths
 
+def weather_cell(session, records):
+    if session.get('sub_sport') in ('treadmill', 'indoor_running', 'indoor_track', 'virtual_activity'):
+        return None
+    def cell(lat, lon):
+        if lat is None or lon is None:
+            return None
+        latitude, longitude = lat * 180 / 2**31, lon * 180 / 2**31
+        if abs(latitude) > 90 or abs(longitude) > 180 or (lat == lon == 0):
+            return None
+        return round(latitude, 1), round(longitude, 1)
+
+    location = cell(session.get('start_position_lat'), session.get('start_position_long'))
+    if location:
+        return location
+    for record in records:
+        location = cell(record.get('position_lat'), record.get('position_long'))
+        if location:
+            return location
+    return None
+
+
+def route_sample(records):
+    """Sample the path by distance for local repeat-route comparisons."""
+    points = [(r['distance'], r['position_lat'], r['position_long']) for r in records
+              if all(r.get(key) is not None for key in ('distance', 'position_lat', 'position_long'))]
+    if len(points) < 20 or points[-1][0] < 1000:
+        return None
+    step = points[-1][0] / 10
+    sample = []
+    for distance, lat, lon in points:
+        if distance >= len(sample) * step - 1:
+            sample.append((lat * 180 / 2**31, lon * 180 / 2**31))
+    return sample if len(sample) == 11 else None
+
+
 def decode(path):
     from garmin_fit_sdk import Decoder, Stream
     decoder=Decoder(Stream.from_file(str(path)))
@@ -74,6 +140,10 @@ def decode(path):
     # Avoid incorrectly assigning multisport record data to one running session.
     if len(sessions)!=1 or len(running)!=1: return None, pd.DataFrame()
     row=normalize_session(running[0]); row['id']=Path(path).stem
+    row['elapsed_seconds'] = number(running[0].get('total_elapsed_time'))
+    row['weather_cell'] = weather_cell(running[0], messages.get('record_mesgs', []))
+    if row['weather_cell'] is not None:
+        row['route_sample'] = route_sample(messages.get('record_mesgs', []))
     records=[]
     for r in messages.get('record_mesgs',[]):
         speed=number(first(r,'enhanced_speed','speed'))
@@ -83,12 +153,17 @@ def decode(path):
                         **dynamics(r)})
     return row,pd.DataFrame(records)
 
-def load(directory):
+def load(directory, summarize_records=None):
     rows=[]; errors=[]
     for path in sorted(Path(directory).glob('*.fit')):
         try:
-            row,_=decode(path)
-            if row: rows.append(row)
+            row, records = decode(path)
+            if row:
+                if summarize_records:
+                    row['pace_seconds'] = summarize_records(records)
+                if not summarize_records:
+                    row.pop('route_sample', None)
+                rows.append(row)
         except Exception as e: errors.append(f'{path.name[:12]}: {type(e).__name__}')
     df=pd.DataFrame(rows)
     if not df.empty:
@@ -105,3 +180,27 @@ def matched_comparison(df, metric, split):
     recent=df.loc[df.date>=split,metric].dropna()
     a=prior.median() if len(prior) else None; b=recent.median() if len(recent) else None
     return a,b,(b-a if a is not None and b is not None else None),len(prior),len(recent)
+
+
+def weekly_mileage(runs, today):
+    """Return logged mileage by Monday-start week and for the last seven days."""
+    today = pd.Timestamp(today).normalize()
+    week_start = today - pd.Timedelta(days=today.dayofweek)
+    days = runs.date.dt.normalize()
+    miles = pd.Series(runs.distance_mi.to_numpy(), index=days)
+    miles = miles.loc[miles.index <= today].dropna()
+    first_week = week_start
+    if not miles.empty:
+        first_day = miles.index.min()
+        first_week = first_day - pd.Timedelta(days=first_day.dayofweek)
+    weeks = pd.date_range(first_week, week_start, freq='W-MON', name='Week starting')
+    totals = miles.resample('W-SUN').sum()
+    totals.index = totals.index - pd.Timedelta(days=6)
+    totals = totals.reindex(weeks, fill_value=0).rename('Logged miles')
+    last_seven = miles.loc[miles.index >= today - pd.Timedelta(days=6)].sum()
+    # The initial import boundary and the current week can both be partial.
+    baseline = totals.iloc[1:-1].tail(6)
+    latest = miles.index.max()
+    if baseline.gt(0).sum() < 4 or pd.isna(latest) or (today - latest).days > 14:
+        baseline = baseline.iloc[0:0]
+    return totals, last_seven, baseline

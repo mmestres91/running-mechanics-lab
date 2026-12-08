@@ -11,7 +11,7 @@ python -m pip install -r requirements.txt
 python -m streamlit run app.py --server.address 127.0.0.1
 ```
 
-Open http://localhost:8501. Enter a Garmin Connect **Personal API** key into the local password field, select dates, then click Sync Garmin. Or export original activity FIT/ZIP files from Garmin Connect and upload them. The app stores raw files in local `data/` with SHA-256 filenames and a separate synced-ID index. Subsequent syncs skip downloaded IDs. If a FIT file is deleted, remove the corresponding synced index or re-import the original manually. No credentials are written by the app; keys can instead be provided as the `GARMIN_API_KEY` environment variable (avoid shell history, shared terminals and GitHub). Only use the app bound to localhost; do not deploy it publicly.
+Open http://localhost:8501. Enter a Garmin Connect **Personal API** key into the local password field, select dates, then click Sync Garmin. Or export original activity FIT/ZIP files from Garmin Connect and upload them. The app stores raw files in local `data/` with SHA-256 filenames and a separate synced-ID index. Subsequent syncs skip downloaded IDs. If a FIT file is deleted, remove the corresponding synced index or re-import the original manually. Saved connections use macOS Keychain. A Garmin key can also be provided through the `GARMIN_API_KEY` environment variable (avoid shell history, shared terminals and GitHub). Only use the app bound to localhost; do not deploy it publicly.
 
 Optional command-line sync (prompts securely if environment variable absent):
 
@@ -45,4 +45,14 @@ Do not upload FIT files, CSV exports, synced IDs, tokens or secrets. Garmin Pers
 
 ## Tests
 
-`python -m unittest -v test_mechanics` tests unit conversion, pace and before/after calculations. Live API and real FIT validation require your own key and sample activities. References: https://developer.garmin.com/gc-developer-program/personal/personal-faq/ and https://github.com/garmin/connect-personal-api-python and https://github.com/garmin/fit-python-sdk.
+`python -m unittest -v` runs the full suite, including mocked Strava sync, strength scheduling and race forecasts. Live API and real FIT validation require your own key and sample activities. References: https://developer.garmin.com/gc-developer-program/personal/personal-faq/ and https://github.com/garmin/connect-personal-api-python and https://github.com/garmin/fit-python-sdk.
+
+## Running and strength
+
+Use **Today** for the next run, weekly progress and A/B/C race forecasts. Forecasts are conditional estimates. Training efforts can be compared separately without marking them as races. Weekly snapshots stay in the local data directory. **Training plan** combines the race calendar with strength sessions. Choose a week and open **Schedule strength** to save one planned lift per date. Select **No lift** to clear the plan. Completed activities remain separate. **Performance** contains matched runs, trends, comparisons, training insights and the race outlook.
+
+In the sidebar, open **Connect Strava**, enter the app credentials locally, select **Start connection** and **Authorize on Strava**, and approve activity access. Keep the dashboard tab open. It completes authorization and imports activities automatically. By default it saves Strava separately in macOS Keychain and syncs on each new dashboard session. Uncheck the save option for session-only access. Use **Sync Strava activities** for a manual retry or **Disconnect Strava** to remove only its saved access. Garmin and weather sync are optional. The import covers at least the last year and goes back to the first imported FIT run if earlier. Dates use New York time.
+
+In **Activities → Strength**, review generic Strava workouts and correct labels inferred from weight training titles. Review and Other entries are excluded from lifting totals. Labels are local and survive repeat imports. Repeated syncs update activities by Strava ID. They do not remove previously imported activities deleted on Strava.
+
+**Recovery** summarizes lifting and Garmin readings. Weekly totals add recorded running minutes and lifting duration without converting strength work into miles. Time can include rest between sets. The app does not infer weights, repetitions or intensity from session length.
