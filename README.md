@@ -56,3 +56,20 @@ In the sidebar, open **Connect Strava**, enter the app credentials locally, sele
 In **Activities → Strength**, review generic Strava workouts and correct labels inferred from weight training titles. Review and Other entries are excluded from lifting totals. Labels are local and survive repeat imports. Repeated syncs update activities by Strava ID. They do not remove previously imported activities deleted on Strava.
 
 **Recovery** summarizes lifting and Garmin readings. Weekly totals add recorded running minutes and lifting duration without converting strength work into miles. Time can include rest between sets. The app does not infer weights, repetitions or intensity from session length.
+
+## Garmin workout delivery
+
+Under **Training plan → Garmin workouts**, choose a planned run in the selected week. Set an optional pace or heart-rate range and download the FIT workout. The file does not automatically schedule a calendar entry. For USB transfer, copy it to the watch's GARMIN/NewFiles folder using a data cable and an MTP-compatible file manager, then disconnect and open Run → Training → Workouts. See [Garmin's workout file guide](https://developer.garmin.com/fit/cookbook/encoding-workout-files/).
+
+Easy, long and race runs use distance steps. Race steps use the full event distance. Interval sessions use a distance warm-up, two timed ten-minute work steps with three minutes of recovery, and a distance cool-down. The actual total depends on running pace. Only the work steps receive the custom target.
+
+### Optional Garmin Connect publishing
+
+The dashboard uses the [unofficial garmin-connect-api client](https://github.com/happyc0der/garmin-connect-api) locally. Its private endpoints can change and its author warns that use is not sanctioned by Garmin's terms. This is separate from the read-only Garmin Personal API. The client stores account tokens on this computer and can make changes to your account. For file-only use, skip installation and login.
+
+From the project folder, install with `.venv/bin/python -m pip install -r requirements-garmin.txt`. On macOS, double-click **Connect Garmin.command** or run `.venv/bin/garmin login` in Terminal. Complete any MFA there. Keep the default token directory outside the repository. Return to **Send to Garmin Connect**, check login and find your 955.
+
+- **Send selected run** uses the preview. **Sync next 7 days** includes today and six more days, even across calendar weeks. Batch sync uses open targets by default and retains previously sent targets for unchanged session types.
+- Opt-in automatic sync checks the next seven days on dashboard open and plan changes. There is no background service. Runs removed from the plan must be removed manually in Garmin Connect.
+- Only this dashboard's tracked workouts are updated. The local delivery database tracks progress so retries can resume. Keep it when moving your local data. Check Garmin Connect after ambiguous errors before retrying.
+- A queued workout reaches the watch on device sync. Garmin Connect acceptance does not confirm delivery to the watch.

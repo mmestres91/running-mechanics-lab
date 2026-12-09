@@ -1,0 +1,1 @@
+garmin-connect-api==0.3.2
