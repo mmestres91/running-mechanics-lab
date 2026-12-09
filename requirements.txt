@@ -2,5 +2,5 @@ streamlit>=1.68,<2
 plotly>=5.24,<7
 pandas>=2.2,<3
 requests>=2.32,<3
-garmin-fit-sdk>=21
+garmin-fit-sdk>=21.223.0
 keyring>=25,<27; sys_platform == "darwin"

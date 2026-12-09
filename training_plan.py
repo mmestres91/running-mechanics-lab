@@ -10,6 +10,7 @@ import plotly.graph_objects as go
 import pandas as pd
 import streamlit as st
 
+from workout_view import workout_panel
 from strength import FOCUS, schedule, day_label
 from mechanics import MILE
 from performance import DISTANCES
@@ -271,6 +272,7 @@ def calendar_view(runs, today, goal, baseline, lighter, paused, directory, lifts
     st.dataframe(display, hide_index=True, alt='Daily runs, mileage and planned or logged strength sessions for the selected week.')
     if not synced:
         st.caption('Strength history awaits a Strava sync. Planned lifts are saved locally.')
+    workout_panel(directory, today, selected, dates, schedules, goal['event'], paused)
     with st.expander('Schedule strength'):
         day = st.selectbox('Strength date', days_in_view, format_func=lambda d: d.strftime('%a, %b %d'),
                            index=days_in_view.index(today) if today in days_in_view else 0)
