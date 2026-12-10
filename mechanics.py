@@ -140,6 +140,11 @@ def decode(path):
     # Avoid incorrectly assigning multisport record data to one running session.
     if len(sessions)!=1 or len(running)!=1: return None, pd.DataFrame()
     row=normalize_session(running[0]); row['id']=Path(path).stem
+    zones = (messages.get('zones_target_mesgs') or [{}])[-1]
+    row['peak_hr'] = number(running[0].get('max_heart_rate'))
+    row['lt_hr'] = number(zones.get('threshold_heart_rate'))
+    row['ftp_w'] = number(zones.get('functional_threshold_power'))
+    row['garmin_effort'] = scale(running[0].get('workout_rpe'), 10)
     row['elapsed_seconds'] = number(running[0].get('total_elapsed_time'))
     row['weather_cell'] = weather_cell(running[0], messages.get('record_mesgs', []))
     if row['weather_cell'] is not None:

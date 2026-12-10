@@ -49,7 +49,7 @@ Do not upload FIT files, CSV exports, synced IDs, tokens or secrets. Garmin Pers
 
 ## Running and strength
 
-Use **Today** for the next run, weekly progress and A/B/C race forecasts. Forecasts are conditional estimates. Training efforts can be compared separately without marking them as races. Weekly snapshots stay in the local data directory. **Training plan** combines the race calendar with strength sessions. Choose a week and open **Schedule strength** to save one planned lift per date. Select **No lift** to clear the plan. Completed activities remain separate. **Performance** contains matched runs, trends, comparisons, training insights and the race outlook.
+Use **Today** for your daily session, weekly progress and recovery. **Race** groups readiness, A/B/C forecasts, benchmarks, weekly reviews and goal settings. Forecasts are conditional estimates. Training efforts can be compared separately without marking them as races. Weekly snapshots stay in the local data directory. **Training plan** combines the race calendar with strength sessions. Choose a week and open **Schedule strength** to save one planned lift per date. Select **No lift** to clear the plan. Completed activities remain separate. **Performance** contains matched runs, trends, comparisons and training insights. Open the sidebar for connections and analysis filters.
 
 In the sidebar, open **Connect Strava**, enter the app credentials locally, select **Start connection** and **Authorize on Strava**, and approve activity access. Keep the dashboard tab open. It completes authorization and imports activities automatically. By default it saves Strava separately in macOS Keychain and syncs on each new dashboard session. Uncheck the save option for session-only access. Use **Sync Strava activities** for a manual retry or **Disconnect Strava** to remove only its saved access. Garmin and weather sync are optional. The import covers at least the last year and goes back to the first imported FIT run if earlier. Dates use New York time.
 
@@ -70,6 +70,35 @@ The dashboard uses the [unofficial garmin-connect-api client](https://github.com
 From the project folder, install with `.venv/bin/python -m pip install -r requirements-garmin.txt`. On macOS, double-click **Connect Garmin.command** or run `.venv/bin/garmin login` in Terminal. Complete any MFA there. Keep the default token directory outside the repository. Return to **Send to Garmin Connect**, check login and find your 955.
 
 - **Send selected run** uses the preview. **Sync next 7 days** includes today and six more days, even across calendar weeks. Batch sync uses open targets by default and retains previously sent targets for unchanged session types.
-- Opt-in automatic sync checks the next seven days on dashboard open and plan changes. There is no background service. Runs removed from the plan must be removed manually in Garmin Connect.
+- Opt-in automatic sync checks the next seven days on dashboard open and plan changes. There is no background service. Review old dates in Garmin workouts to unschedule tracked entries individually.
 - Only this dashboard's tracked workouts are updated. The local delivery database tracks progress so retries can resume. Keep it when moving your local data. Check Garmin Connect after ambiguous errors before retrying.
 - A queued workout reaches the watch on device sync. Garmin Connect acceptance does not confirm delivery to the watch.
+
+## Adaptive coaching
+
+Under **Training plan → Paces**, **Your training paces** compares current, four-week-old and goal-equivalent estimates. The latest tagged 3–27 mile race within 90 days provides a Riegel marathon equivalent. Otherwise four or more qualifying runs provide a provisional estimate. Unrated runs can include workouts. Effort and pace ranges are planning heuristics.
+
+In **Training plan → Settings → Adaptive workouts**, choose today or a future date before race day, then enable or schedule the switch. Editing the date alone leaves the plan unchanged. You can change or cancel the start. The calendar shows which days are standard and adaptive, even within a single week. The first scheduled run on or after the saved date uses adaptive coaching. The switch applies only to the current block.
+
+Adaptive coaching switches the current block to a phase-based rotation with at most one quality session per week. The standard plan remains available. Check the Garmin preview before sending. Coach targets apply to work steps only. Hills, strides and benchmarks use effort. Seven-day sync retains prior target choices for unchanged session types, including open targets. A hard effort logged on a recent planned easy day can trigger a lighter week.
+
+**Activities → Run detail → Post-run coaching** compares a run to a saved prescription. Opening the calendar saves the next seven days locally in `prescriptions.sqlite`. Explicit downloads and successful Garmin sends take precedence over calendar snapshots. The last explicit prescription on each date wins. No historical plans are inferred. For double runs, confirm which activity to compare. Step boundaries use FIT distance (or integrated speed) and moving time, excluding gaps over ten seconds. These are estimates, especially after manual lap changes. HR targets require at least 80% heart-rate coverage per step. The HR drop is the change from the beginning to the end of each recovery jog.
+
+## Marathon coach
+
+Open **Race → Readiness** for the current training priority and a comparison with four weeks ago. The scorecard uses the saved marathon goal and unfiltered local running history. The four-week mean includes zero-mile weeks after the import boundary. The longest training run excludes tagged races. Long-run drift compares heart rate at similar speed, without assuming the run was at goal pace. The indicators are coaching heuristics, not calibrated finish probabilities.
+
+Checkpoints come from the existing calendar. The FIT download saves the planned steps locally. It does not push a workout or change the schedule. The history shows estimated work segments on single-run dates with complete work steps. Date matching alone cannot confirm execution.
+
+The weekly review covers up to twelve completed Monday–Sunday weeks. It reconstructs activity, strength, matched heart rate and Garmin recovery as of the selected Sunday. Projection changes require two consecutive saved forecasts with an unchanged goal. Missing training records can reflect incomplete imports.
+
+
+## Adaptive scheduling
+
+In **Training plan → Calendar → Adjust schedule**, preview and save a move, swap, skip, easier session, date lock or time off. Moves stay in one Monday–Sunday week and cannot overwrite a completed run or race. Time off can span weeks. Missed runs can move to a free date in the current week. A lock protects manual date changes. Recovery adjustments and logged runs still take priority. Settings and edits belong to the current race block.
+
+The calendar flags long or quality sessions on or immediately after lower-body or full-body lifting, including planned lifts. Suggested moves are optional. Strength labels describe focus, not measured fatigue.
+
+**Outdoor forecast and effort targets** requests a seven-day forecast from Open-Meteo only when clicked. The request uses the latest outdoor start rounded to 0.1 degrees and New York time. Forecasts last six hours in the session. At 75°F apparent temperature or 20 mph wind, the dashboard suggests an optional open target. This planning rule is not a safety threshold. Accepted overrides stay on the date until cleared. Manual single sends follow the selected target.
+
+Under **Garmin workouts → Send to Garmin Connect**, review the next seven days and send replacements before removing an old scheduled date. Manual targets stay with the same date and session type. Recheck them after moves. Cleanup is separate from automatic sync, restricted to dashboard-tracked rest, skipped and time-off dates. It checks the scheduled workout ID and ownership description before removing a calendar entry. The library workout remains available. Sync the watch in Garmin Connect afterward.

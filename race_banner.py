@@ -35,10 +35,10 @@ def race_banner(name, day, remaining, target, pace):
       {lanes}
       <g font-family="Arial, sans-serif" fill="#F4FAFF">
         <path fill="#5FF1CD" d="M28 25h6l-6 14h-6zm10 0h6l-6 14h-6zm10 0h6l-6 14h-6z"/>
-        <text x="65" y="39" font-size="17" font-weight="700" letter-spacing="2" fill="#74F2D6">{date_label}</text>
+        <text x="65" y="39" font-size="20" font-weight="700" letter-spacing="2" fill="#74F2D6">{date_label}</text>
         <text x="23" y="90" font-size="{size}" font-weight="700">{escape(title)}</text>
         <path stroke="#45647A" d="M25 114H431"/>
-        <g font-size="16" fill="#BED1E1"><text x="25" y="145">Countdown</text><text x="178" y="145">Finish goal</text><text x="328" y="145">Goal pace</text></g>
+        <g font-size="20" fill="#D6E6F3"><text x="25" y="145">Countdown</text><text x="178" y="145">Finish goal</text><text x="328" y="145">Goal pace</text></g>
         <g font-size="28" font-weight="700"><text x="24" y="184" fill="#74F2D6">{countdown}</text><text x="177" y="184">{escape(target)}</text><text x="327" y="184">{escape(pace)}/mi</text></g>
       </g>
     </g></svg>'''

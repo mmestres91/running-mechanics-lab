@@ -58,3 +58,36 @@ def weather_label(values):
     if wind is not None:
         parts.append(f'{wind:.0f} mph wind')
     return ' · '.join(parts) + '<br>'
+
+
+def fetch_forecast(cell):
+    """One explicit request for the rounded area, without route or workout data."""
+    lat, lon = cell
+    params = dict(latitude=round(lat,1), longitude=round(lon,1), timezone='America/New_York',
+                  forecast_days=7, temperature_unit='fahrenheit', wind_speed_unit='mph',
+                  hourly='temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m')
+    response = requests.get('https://api.open-meteo.com/v1/forecast', params=params, timeout=12)
+    response.raise_for_status()
+    data = response.json()['hourly']
+    rows = {}
+    for stamp, *values in zip(data['time'], *(data[k] for k in params['hourly'].split(',')), strict=True):
+        values = list(map(number,values))
+        if None not in values:
+            rows[stamp] = values
+    if not rows:
+        raise ValueError('Forecast unavailable.')
+    return rows
+
+
+def forecast_for(rows, day, hour):
+    values = rows.get(f'{day}T{hour:02}:00')
+    if not values:
+        return None
+    temp, feels, humidity, wind = values
+    candidates = [(v[1], h) for h in range(5,21)
+                  if (v := rows.get(f'{day}T{h:02}:00')) is not None]
+    alternate = None
+    if candidates and feels >= 75 and min(candidates)[0] <= feels-5:
+        alternate = min(candidates)[1]
+    return dict(temp=temp, feels=feels, humidity=humidity, wind=wind, alternate=alternate,
+                effort=feels>=75 or wind>=20)

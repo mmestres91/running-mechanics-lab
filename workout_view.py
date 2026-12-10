@@ -5,6 +5,8 @@ import streamlit as st
 
 from garmin_workouts import RUNS, INTERVALS, build_steps, encode_fit, target_range, workout_name
 from mechanics import MILE
+from adaptive import scheduled_target
+from execution import save_plan, clear_plan
 from performance import DISTANCES
 
 
@@ -30,7 +32,7 @@ def format_target(target):
     return 'Open'
 
 
-def workout_panel(directory, today, selected, dates, schedules, event, paused):
+def workout_panel(directory, today, selected, dates, schedules, event, paused, anchor=None, switch=None, effort_dates=(), rest_dates=()):
     from garmin_publish import delivery_panel
     runs = planned_runs(dates, schedules, today, event)
     with st.container(border=True):
@@ -38,6 +40,12 @@ def workout_panel(directory, today, selected, dates, schedules, event, paused):
         if paused:
             st.info('Workout export and publishing are paused while pain or illness is selected.')
             return
+        for day in rest_dates:
+            if day < today + timedelta(days=7):
+                clear_plan(directory, day)
+        for date, (kind, distance, race_km) in runs.items():
+            if date < today + timedelta(days=7):
+                save_plan(directory, date, kind, build_steps(kind, distance, scheduled_target(kind, None if date in effort_dates else anchor, date, switch), race_km), 'Calendar')
         available = [d for d in runs if selected <= d < selected + timedelta(days=7)]
         if not available:
             st.caption('No upcoming runs to export in this week. Select a later training week above.')
@@ -46,10 +54,17 @@ def workout_panel(directory, today, selected, dates, schedules, event, paused):
                                format_func=lambda d: f'{d:%a, %b %d} · {runs[d][0]} · {runs[d][1]:g} mi')
             session, miles, km = runs[day]
             key = f'workout_{day}_{session}'
-            kind = st.segmented_control('Target for work steps', ['Open', 'Pace', 'Heart rate'],
-                                        default='Open', key=key+'_kind') or 'Open'
+            recommendation = scheduled_target(session, None if day in effort_dates else anchor, day, switch)
+            if day in effort_dates:
+                st.caption('Weather override · Open target for batch sync. Custom targets below apply to this send.')
+            choices = ['Open', 'Pace', 'Heart rate']
+            if recommendation[0] == 'speed':
+                choices.insert(0, 'Coach')
+                st.caption('Current fitness · ' + format_target(recommendation))
+            kind = st.segmented_control('Target for work steps', choices,
+                                        default=choices[0], key=key+'_kind') or 'Open'
             low = high = None
-            if kind != 'Open':
+            if kind in ('Pace', 'Heart rate'):
                 grid = st.grid(2, min_column_width=145)
                 if kind == 'Pace':
                     low = grid.cell().text_input('Fast pace (min/mi)', placeholder='m:ss', key=key+'_fast')
@@ -64,7 +79,7 @@ def workout_panel(directory, today, selected, dates, schedules, event, paused):
                 warmup = grid.cell().number_input('Warm-up (mi)', .1, 25., 1., .1, key=key+'_warm')
                 cooldown = grid.cell().number_input('Cool-down (mi)', .1, 25., 1., .1, key=key+'_cool')
             try:
-                target = target_range(kind, low, high)
+                target = recommendation if kind == 'Coach' else target_range(kind, low, high)
                 steps = build_steps(session, miles, target, km, warmup, cooldown)
             except ValueError as exc:
                 st.info(str(exc))
@@ -75,9 +90,10 @@ def workout_panel(directory, today, selected, dates, schedules, event, paused):
             name = workout_name(day, session, miles)
             st.download_button('Download Garmin workout (.fit)', encode_fit(name, steps),
                                file_name=f'{day.isoformat()}-{session.replace(" ", "-")}.fit',
-                               mime='application/octet-stream', on_click='ignore', icon=':material/download:')
-            st.caption(f'Watch name · {name}. Downloading saves a file only.')
+                               mime='application/octet-stream', on_click=save_plan,
+                               args=(directory, day, session, steps, 'FIT download'), icon=':material/download:')
+            st.caption(f'Watch name · {name}. Downloads save a local copy of the prescription for review.')
             with st.expander('Transfer to Forerunner 955 by USB'):
                 st.write('Connect your watch with a data cable. Open its internal storage using an MTP-compatible file manager on macOS. Copy the FIT file to GARMIN/NewFiles, disconnect and let the watch process it. On the watch choose Run → Training → Workouts.')
                 st.markdown('[Garmin FIT transfer instructions](https://developer.garmin.com/fit/cookbook/encoding-workout-files/)')
-        delivery_panel(directory, today, runs, (day, name, steps) if available else None)
+        delivery_panel(directory, today, runs, (day, name, steps) if available else None, anchor, switch, effort_dates, rest_dates)
