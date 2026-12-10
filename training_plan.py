@@ -10,7 +10,12 @@ import plotly.graph_objects as go
 import pandas as pd
 import streamlit as st
 
-from workout_view import workout_panel
+from adjustments import adjusted_slots, source_index
+from schedule_view import calendar_editor, forecast_panel, indexed
+from execution import effort_warning
+from workout_view import workout_panel, format_target, planned_runs
+from adaptive import LIBRARY, choose, fitness, personalized, suggested
+from phase_view import paces, clock
 from strength import FOCUS, schedule, day_label
 from mechanics import MILE
 from performance import DISTANCES
@@ -185,12 +190,67 @@ def build_block(block, today, baseline, lighter):
     return weeks
 
 
-def week_schedule(runs, today, goal, week, paused):
+def adaptive_start(block):
+    """Previously enabled blocks were active from the beginning."""
+    if block.get('adaptive'):
+        return date.fromisoformat(block.get('adaptive_start') or block['start'])
+
+
+def adaptive_controls(block, path, today):
+    start = adaptive_start(block)
+    first = date.fromisoformat(block['start'])
+    last = date.fromisoformat(block['race']) - timedelta(days=1)
+    if today > last:
+        return start
+    with st.container(border=True):
+        st.subheader('Adaptive workouts', anchor=False)
+        if start is None:
+            st.write('Standard workouts · No switch scheduled')
+        elif start > today:
+            st.write(f'**Scheduled for {start:%a, %b %d, %Y}** · Standard workouts until then')
+        else:
+            st.write(f'**Active** · Started {start:%b %d, %Y}')
+        proposed = st.date_input('Start adaptive workouts on', value=max(first, today, start or today),
+                                 min_value=max(today, first), max_value=last, required=True,
+                                 key=f"adaptive_date_{block['race']}_{start}")
+        week_number = (proposed - first).days // 7 + 1
+        st.caption(f'Week {week_number} of this block · The first scheduled run on or after {proposed:%b %d} will use adaptive coaching. Rest days stay in place.')
+        st.caption('Saving updates the plan and any enabled automatic Garmin sync. Previously sent targets are retained for unchanged workout types.')
+        with st.container(horizontal=True):
+            label = 'Save new start date' if start else ('Enable adaptive workouts' if proposed == today else 'Schedule adaptive workouts')
+            if st.button(label, key='adaptive_toggle', disabled=start == proposed):
+                block.update(adaptive=True, adaptive_start=proposed.isoformat())
+                save_block(path, block)
+                st.rerun()
+            if start and st.button('Cancel scheduled start' if start > today else 'Use standard workouts', key='adaptive_cancel'):
+                block['adaptive'] = False
+                block.pop('adaptive_start', None)
+                save_block(path, block)
+                st.rerun()
+    return start
+
+
+def week_schedule(runs, today, goal, week, paused, switch=None, anchor=None, block=None):
     race_day = date.fromisoformat(goal['day'])
     daily = runs.groupby(runs.date.dt.date).distance_mi.sum()
     start, slots, phase = week['start'], week['miles'], week['phase']
-    budget = sum(m for i, m in slots.items() if start + timedelta(days=i) != race_day)
+    original = slots
+    if block:
+        slots = adjusted_slots(week, block)
+        # A late upload can fill a missed date after its run was moved.
+        for i in list(slots):
+            d = start + timedelta(days=i)
+            src = source_index(block,d)
+            if (d >= today and d != race_day and src is not None and src != i
+                    and start + timedelta(days=src) in daily and src not in slots):
+                slots.pop(i)
+    budget = sum(m for i, m in original.items() if start + timedelta(days=i) != race_day)
     budget -= sum(m for d, m in daily.items() if start <= d < start + timedelta(days=7) and d != race_day)
+    # A midweek switch must not add another hard session after a standard one.
+    first = min(original) if original else None
+    standard_quality = (switch is not None and phase in ('Specific', 'Peak') and first is not None
+                        and first != week['long_index'] and original[first] >= 5
+                        and start + timedelta(days=first) < switch)
     rows = []
     for i in range(7):
         day = start + timedelta(days=i)
@@ -206,7 +266,12 @@ def week_schedule(runs, today, goal, week, paused):
             workout, note = 'Paused', 'Reassess after symptoms resolve'
         elif day == race_day:
             workout, miles, note = 'Race', slots[i], goal['name']
+        elif block and day.isoformat() in block.get('away', []):
+            workout, note = 'Time off', 'No run scheduled'
+        elif block and day.isoformat() in block.get('skipped', []):
+            workout, note = 'Skipped', 'Removed from this week'
         elif i in slots:
+            src = source_index(block, day) if block else i
             miles = min(slots[i], max(0, budget))
             if miles < 1:
                 miles = 0
@@ -214,19 +279,27 @@ def week_schedule(runs, today, goal, week, paused):
             else:
                 budget -= miles
                 workout, note = 'Easy', 'Conversational effort'
-                if i == week['long_index']:
+                if switch is not None and day >= switch:
+                    workout = choose(week, src, miles, goal['event'], anchor is not None and not standard_quality)
+                    zone, note = LIBRARY[workout]
+                    if zone and anchor:
+                        note += ' · ' + format_target(suggested(workout, anchor))
+                elif src == week['long_index']:
                     workout, note = 'Long easy', 'Relaxed effort · practice race fueling'
                 elif phase in ('Taper', 'Race week'):
                     note = 'Short and relaxed'
-                elif phase in ('Specific', 'Peak') and i == min(slots) and miles >= 5:
+                elif phase in ('Specific', 'Peak') and src == first and miles >= 5:
                     workout = 'Marathon effort' if goal['event'] == 'Marathon' else 'Steady finish'
                     note = 'Easy warm-up and cool-down · 2 × 10 min controlled effort with 3 min easy between'
+                if block and day.isoformat() in block.get('easy_dates', []):
+                    workout, note = 'Easy', 'Reduced to conversational effort'
+                if block and day.isoformat() in block.get('effort_dates', []):
+                    note = note.split(' · ')[0] + ' · By effort, open target'
         rows.append({'Date': day.strftime('%a, %b %d'), 'Session': workout, 'Miles': round(miles, 1), 'Focus': note})
     return pd.DataFrame(rows)
 
 
-def calendar_view(runs, today, goal, baseline, lighter, paused, directory, lifts, plans, synced):
-    st.subheader('Training calendar')
+def calendar_view(runs, today, goal, baseline, lighter, paused, directory, lifts, plans, synced, annotations, decision, forecast_cell=None):
     if baseline.empty:
         st.info('Sync recent runs to establish a starting week before building the plan.')
         return None
@@ -235,64 +308,160 @@ def calendar_view(runs, today, goal, baseline, lighter, paused, directory, lifts
     if block.get('race') != goal['day'] or block.get('event') != goal['event']:
         block = default_block(runs, today, goal, baseline)
         save_block(path, block)
-    with st.expander('Adjust weekly mileage and running days'):
+    week_picker = st.container()
+    schedule_tab, watch_tab, paces_tab, block_tab, settings = st.tabs([
+        'Calendar', 'Garmin workouts', 'Paces', 'Training block', 'Settings'])
+    with settings, st.expander('Mileage and running days'):
         initial = st.number_input('Starting miles', min_value=1, value=block['initial'])
         peak = st.number_input('Peak mileage ceiling', min_value=1, value=block['peak'])
         days = st.multiselect('Running days', DAYS, default=block['days'], key='block_days')
         preferred = days.index(block['long_day']) if block['long_day'] in days else len(days) - 1
         long_day = st.selectbox('Long run day', days, index=preferred) if days else None
-        if st.button('Apply plan settings'):
+        changed_days = set(days) != set(block['days']) or long_day != block['long_day']
+        locked = any(d >= today.isoformat() for d in block.get('locks',[]))
+        if changed_days and locked:
+            st.info('Unlock future dates before changing recurring running days or the long-run day.')
+        if changed_days and block.get('moves'):
+            st.warning('Changing recurring days resets individual moves and swaps. Skips and time off stay on their dates.')
+        if st.button('Apply plan settings', disabled=changed_days and locked):
             if len(days) < 3 or peak < initial:
                 st.error('Choose at least three days and a peak at or above the starting mileage.')
             else:
+                if changed_days and block.get('moves'):
+                    block.pop('moves')
                 block.update(initial=initial, peak=peak, days=days, long_day=long_day)
                 save_block(path, block)
         st.caption('The opening week blends a six-week weighted average with last week. Build weeks add up to 2 miles or 9%, whichever is smaller. Every fourth week eases back before the peak. These are adjustable planning assumptions.')
     if len(block['days']) < 3:
         st.info('Choose at least three available days above to preview a plan.')
         return None
-    weeks = build_block(block, today, baseline, lighter)
-    schedules = [week_schedule(runs, today, goal, w, paused) for w in weeks]
+    standard, reason = fitness(runs, annotations, today)
+    profile_path = Path(directory) / 'athlete.json'
+    profile = json.loads(profile_path.read_text()) if profile_path.exists() else {}
+    estimate = personalized(runs, annotations, today, profile)
+    anchor = estimate if estimate and profile.get('enabled') else standard
+    with settings:
+        switch = adaptive_controls(block, path, today)
+    adaptive = switch is not None and today >= switch
+    warning = effort_warning(runs, annotations, directory, today) if adaptive else None
+    if warning:
+        st.info(warning)
+    weeks = build_block(block, today, baseline, lighter or bool(warning))
+    def render(candidate):
+        return [week_schedule(runs, today, goal, w, paused, switch, anchor, candidate) for w in weeks]
+    schedules = render(block)
+    effort_dates = {date.fromisoformat(d) for d in block.get('effort_dates', [])}
+    save = lambda candidate: save_block(path, candidate)
+    today_row = schedules[0].iloc[today.weekday()]
+    if decision is not None:
+        with decision.container(gap='xsmall'):
+            if today_row.Miles:
+                st.subheader(f'{today_row.Session} · {today_row.Miles:g} mi', anchor=False)
+            else:
+                st.subheader('Rest day' if today_row.Session == 'Rest' else today_row.Session, anchor=False)
+            upcoming_rows = [(w['start'] + timedelta(days=i), row)
+                             for w, frame in zip(weeks[:2], schedules[:2])
+                             for i, row in enumerate(frame.itertuples())
+                             if w['start'] + timedelta(days=i) > today and row.Miles > 0]
+            if today_row.Session == 'Rest' and upcoming_rows:
+                run_day, run = upcoming_rows[0]
+                st.write(f'Next up · {run_day:%A} · {run.Session} · {run.Miles:g} mi')
+            else:
+                st.write(today_row.Focus)
     totals = [round(plan.Miles.sum(), 1) for plan in schedules]
-    long_runs = [float(plan.loc[plan.Session == 'Long easy', 'Miles'].sum()) for plan in schedules]
+    long_runs = [float(plan.loc[plan.Session.isin(['Long easy', 'Fast finish']), 'Miles'].sum()) for plan in schedules]
     dates = [w['start'] for w in weeks]
     phases = [w['phase'] for w in weeks]
-    a, b, c = st.columns(3)
+    a, b, c = block_tab.columns(3)
     a.metric('This week', f'{totals[0]:.1f} mi')
     b.metric('Peak training week', f'{max(totals[:-1]):.1f} mi' if len(weeks)>1 else '—')
     c.metric('Longest planned run', f'{max(long_runs):.1f} mi')
-    selected = st.selectbox('Training week', dates, format_func=lambda d: d.strftime('Week of %b %d, %Y'))
+    with week_picker:
+        picker, status = st.columns([1, 1], vertical_alignment='bottom')
+        selected = picker.selectbox('Training week', dates, format_func=lambda d: d.strftime('Week of %b %d, %Y'))
+        if switch and switch > today:
+            status.badge(f'Adaptive starts {switch:%b %d}', icon=':material/event:')
+        else:
+            status.badge('Adaptive workouts' if switch else 'Standard workouts', icon=':material/directions_run:')
     index = dates.index(selected)
     plan = schedules[index]
     done = plan.loc[plan.Session == 'Completed', 'Miles'].sum()
-    st.write(f'**{phases[index]}** · {done:.1f} mi logged · {totals[index]-done:.1f} mi planned · {totals[index]:.1f} mi total')
-    days_in_view = [selected + timedelta(days=i) for i in range(len(plan))]
-    display = plan.rename(columns={'Session': 'Run', 'Focus': 'Run focus'}).copy()
-    display.insert(3, 'Strength', [day_label(lifts, d, plans) for d in days_in_view])
-    st.dataframe(display, hide_index=True, alt='Daily runs, mileage and planned or logged strength sessions for the selected week.')
-    if not synced:
-        st.caption('Strength history awaits a Strava sync. Planned lifts are saved locally.')
-    workout_panel(directory, today, selected, dates, schedules, goal['event'], paused)
-    with st.expander('Schedule strength'):
-        day = st.selectbox('Strength date', days_in_view, format_func=lambda d: d.strftime('%a, %b %d'),
-                           index=days_in_view.index(today) if today in days_in_view else 0)
-        choices = ['No lift', *FOCUS]
-        focus = st.selectbox('Planned strength', choices, key=f'lift_{day}',
-                             index=choices.index(plans.get(day.isoformat(), 'No lift')))
-        if st.button('Save strength plan'):
-            schedule(directory, day, focus)
-            st.rerun()
-        st.caption('Choose No lift to remove a plan. Logged activities stay intact.')
-    st.subheader('Build to race day')
-    chart = go.Figure()
-    chart.add_bar(x=dates, y=totals, name='Weekly miles', customdata=phases,
-                  marker_color=['#19856F' if p in ('Cutback', 'Recovery') else '#6177B6' if p in ('Taper', 'Race week') else '#3979AB' for p in phases],
-                  hovertemplate='%{x|%b %d} · %{customdata}<br>%{y:.1f} mi<extra></extra>')
-    chart.add_scatter(x=dates, y=long_runs, mode='lines+markers', name='Long run', line_color='#E28A35')
-    chart.update_layout(height=310, margin=dict(t=15, b=10), legend=dict(orientation='h'), yaxis_title='Miles')
-    st.plotly_chart(chart, alt='Weekly mileage and long run targets through race day.')
-    st.caption('Race week includes the race. Future mileage adapts to completed weeks. Missed runs stay off the schedule. Fatigue, a recent race or multiple recovery flags can reduce this week.')
-    with st.expander('All weeks through race day'):
-        st.dataframe(pd.DataFrame({'Week of': dates, 'Phase': phases, 'Miles': totals, 'Long run (mi)': long_runs}), hide_index=True, alt='Weekly mileage and long runs through race day.')
+    with schedule_tab:
+        st.write(f'**{phases[index]}** · {done:.1f} mi logged · {totals[index]-done:.1f} mi planned · {totals[index]:.1f} mi total')
+        days_in_view = [selected + timedelta(days=i) for i in range(len(plan))]
+        display = plan.rename(columns={'Session': 'Run', 'Focus': 'Run focus'}).copy()
+        if switch:
+            display['Plan'] = ['—' if d < today or d == date.fromisoformat(goal['day']) else
+                               'Adaptive' if d >= switch else 'Standard' for d in days_in_view]
+        for i,d in enumerate(days_in_view):
+            if d.isoformat() in block.get('locks',[]):
+                display.at[i,'Date'] += ' · Locked'
+        display.insert(3, 'Strength', [day_label(lifts, d, plans) for d in days_in_view])
+        st.dataframe(display, hide_index=True, column_config={
+            'Miles': st.column_config.NumberColumn(width=65, format='%.1f'),
+            'Date': st.column_config.TextColumn(width=107),
+            'Strength': st.column_config.TextColumn(width=185),
+            'Plan': st.column_config.TextColumn(width=88),
+        }, alt='Daily runs, mileage and planned or logged strength sessions for the selected week.')
+        if not synced:
+            st.caption('Strength history awaits a Strava sync. Planned lifts are saved locally.')
+        if not paused:
+            calendar_editor(block, today, weeks, schedules, selected, lifts, plans, render, save)
+            forecast_panel(forecast_cell, block, today, indexed(weeks, schedules), save)
+        with st.expander('Schedule strength'):
+            day = st.selectbox('Strength date', days_in_view, format_func=lambda d: d.strftime('%a, %b %d'),
+                               index=days_in_view.index(today) if today in days_in_view else 0)
+            choices = ['No lift', *FOCUS]
+            focus = st.selectbox('Planned strength', choices, key=f'lift_{day}',
+                                 index=choices.index(plans.get(day.isoformat(), 'No lift')))
+            if st.button('Save strength plan'):
+                schedule(directory, day, focus)
+                st.rerun()
+            st.caption('Choose No lift to remove a plan. Logged activities stay intact.')
+    with watch_tab:
+        workout_panel(directory, today, selected, dates, schedules, goal['event'], paused, anchor if switch else None, switch, effort_dates,
+                      {d for d,r in indexed(weeks, schedules).items() if d>=today and r.Session in ('Rest','Time off','Skipped')})
+    with paces_tab:
+        previous, _ = fitness(runs, annotations, today - timedelta(weeks=4))
+        paces(standard, reason, goal, previous, estimate, profile)
+        if estimate:
+            enabled = profile.get('enabled', False)
+            st.caption('This setting changes suggested targets for adaptive workouts. Automatic Garmin delivery, if enabled, can use the new targets.')
+            if st.button('Use standard paces' if enabled else 'Use personalized paces', key='pace_choice'):
+                save_block(profile_path, {**profile, 'enabled': not enabled})
+                st.rerun()
+        with st.expander('Update Garmin threshold pace'):
+            with st.form('threshold_pace'):
+                value = st.text_input('Lactate threshold pace per mile (m:ss)',
+                                      value=clock(profile['lt_seconds']) if estimate else '',
+                                      placeholder='m:ss')
+                if st.form_submit_button('Save threshold pace'):
+                    minutes, _, seconds = value.strip().partition(':')
+                    valid = (minutes.isdecimal() and len(minutes) <= 2 and len(seconds) == 2
+                             and seconds.isdecimal() and int(seconds) < 60)
+                    total = int(minutes)*60 + int(seconds) if valid else 0
+                    if 180 <= total <= 1800:
+                        save_block(profile_path, {**profile, 'lt_seconds': total})
+                        st.rerun()
+                    else:
+                        st.error('Enter a pace between 3:00 and 30:00 per mile using m:ss.')
+    with block_tab:
+        st.subheader('Build to race day')
+        chart = go.Figure()
+        chart.add_bar(x=dates, y=totals, name='Weekly miles', customdata=phases,
+                      marker_color=['#19856F' if p in ('Cutback', 'Recovery') else '#6177B6' if p in ('Taper', 'Race week') else '#3979AB' for p in phases],
+                      hovertemplate='%{x|%b %d} · %{customdata}<br>%{y:.1f} mi<extra></extra>')
+        chart.add_scatter(x=dates, y=long_runs, mode='lines+markers', name='Long run', line_color='#E28A35')
+        chart.update_layout(height=310, margin=dict(t=15, b=10), legend=dict(orientation='h'), yaxis_title='Miles')
+        st.plotly_chart(chart, alt='Weekly mileage and long run targets through race day.')
+        st.caption('Race week includes the race. Future mileage adapts to completed weeks. Missed runs stay off the schedule. Fatigue, a recent race or multiple recovery flags can reduce this week.')
+        with st.expander('All weeks through race day'):
+            st.dataframe(pd.DataFrame({'Week of': dates, 'Phase': phases, 'Miles': totals, 'Long run (mi)': long_runs}), hide_index=True, alt='Weekly mileage and long runs through race day.')
     build_miles = [total for total, phase in zip(totals, phases) if phase not in ('Race week', 'Taper')]
-    return totals[0], build_miles
+    checks = {day: (session, miles, suggested(session, None if day in effort_dates else anchor))
+              for day, (session, miles, _) in planned_runs(dates, schedules, today, goal['event']).items()
+              if session in ('Benchmark', 'Marathon blocks', 'Marathon effort')}
+    current = weeks[0]
+    return totals[0], build_miles, dict(days=schedules[0], weekly=sum(current['miles'].values()) if current['phase'] != 'Race week' else None,
+                                       recovery=current['phase']=='Recovery',
+                                       long=current['miles'].get(current['long_index']), checks=checks)

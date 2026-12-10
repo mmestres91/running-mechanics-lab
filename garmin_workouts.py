@@ -7,9 +7,10 @@ import re
 from garmin_fit_sdk import Encoder
 
 from mechanics import MILE
+from adaptive import LIBRARY
 
 INTERVALS = {'Marathon effort', 'Steady finish'}
-RUNS = INTERVALS | {'Easy', 'Long easy', 'Race'}
+RUNS = INTERVALS | set(LIBRARY) | {'Race'}
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,26 @@ def target_range(kind, low, high):
 def build_steps(session, miles, target, race_km=None, warmup=1.0, cooldown=1.0):
     if session not in RUNS or not 0 < miles <= 1000:
         raise ValueError('Choose an upcoming running workout.')
+    # Distance fractions keep every new session within its calendar allocation.
+    patterns = {'Threshold reps': (3, .48), 'Short intervals': (5, .30),
+                'Marathon blocks': (2, .55), 'Hill repeats': (4, .10),
+                'Strides': (4, .04), 'Progression': (1, .35),
+                'Fast finish': (1, .22), 'Benchmark': (1, .50)}
+    if session in patterns:
+        count, fraction = patterns[session]
+        total = miles * MILE
+        work = total * fraction / count
+        if session in ('Strides', 'Hill repeats'):
+            work = min(work, 80 if session == 'Strides' else 180)
+        jog = work if session == 'Hill repeats' else min(total * .2 / max(1, count-1), 400)
+        easy = total - count * work - (count-1) * jog
+        warm = easy * (.85 if count == 1 else .55)
+        steps = [Step('Easy start', 'warmup', 'distance', warm)]
+        for n in range(count):
+            if n:
+                steps.append(Step('Easy jog', 'recovery', 'distance', jog))
+            steps.append(Step(f'{session} {n+1}', 'active', 'distance', work, target))
+        return steps + [Step('Cool down', 'cooldown', 'distance', easy-warm)]
     if session in INTERVALS:
         if min(warmup, cooldown) <= 0 or warmup + cooldown >= miles:
             raise ValueError('Leave room for the timed intervals after warm-up and cool-down.')

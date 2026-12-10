@@ -114,25 +114,26 @@ def show_outlook(goal, race, longest, baseline, today, pace_label, directory, ru
                  f"**{elapsed(result['estimate'])}**, {comparison}.")
         if result['limited']:
             st.caption('Limited evidence · The reference race is short relative to your goal or more than 90 days old. B and C are provisional.')
-        if values['model']:
-            st.write(f"**B** assumes {values['combined']:.1f} mi/week across {len(baseline)} completed weeks "
-                     f"and {values['planned']} remaining training weeks before taper. "
-                     f"At your recent {values['current']:.1f} mi/week, the model estimates {elapsed(values['current_prediction'])}. "
-                     f"With the plan, it estimates **{elapsed(values['raw'])}** before rounding.")
-        else:
-            st.caption('B uses the current race equivalent. The mileage model needs a marathon goal, recent weekly history and a reference race of about 5K to half marathon.')
-        if prior is not None:
-            st.write(f"**C** considers your {prior.date:%b %d, %Y} finish of **{elapsed(prior.elapsed_seconds)}**. "
-                     f"The slowest reference is your {values['anchor']}.")
-        else:
-            st.caption(f"C uses your {values['anchor']}. No comparable race was tagged in the past two years.")
+        with st.expander('How B and C were calculated'):
+            if values['model']:
+                st.write(f"**B** assumes {values['combined']:.1f} mi/week across {len(baseline)} completed weeks "
+                         f"and {values['planned']} remaining training weeks before taper. "
+                         f"At your recent {values['current']:.1f} mi/week, the model estimates {elapsed(values['current_prediction'])}. "
+                         f"With the plan, it estimates **{elapsed(values['raw'])}** before rounding.")
+            else:
+                st.caption('B uses the current race equivalent. The mileage model needs a marathon goal, recent weekly history and a reference race of about 5K to half marathon.')
+            if prior is not None:
+                st.write(f"**C** considers your {prior.date:%b %d, %Y} finish of **{elapsed(prior.elapsed_seconds)}**. "
+                         f"The slowest reference is your {values['anchor']}.")
+            else:
+                st.caption(f"C uses your {values['anchor']}. No comparable race was tagged in the past two years.")
         try:
             old = snapshot(directory, goal, today, values)
         except sqlite3.Error:
             st.warning('Weekly history could not be saved. Your current forecast is still available.')
         else:
             if old:
-                with st.expander(f"Changes since the week of {old[0]}", expanded=True):
+                with st.expander(f"Changes since the week of {old[0]}", expanded=False):
                     for line in weekly_changes(old[1], values):
                         st.write(line)
             else:
@@ -162,7 +163,7 @@ def show_outlook(goal, race, longest, baseline, today, pace_label, directory, ru
             comparable = [item for item in recovery.values() if item['baseline'] is not None]
             st.write(f"Recovery · {sum(bool(x['flag']) for x in comparable)} of {len(comparable)} comparable measures flagged."
                      if comparable else 'Recovery · More Garmin readings needed for comparison.')
-        with st.expander('What would make goal A more realistic?', expanded=True):
+        with st.expander('What would make goal A more realistic?', expanded=False):
             event = goal['event']
             check = {'Marathon': 'Half marathon', 'Half marathon': '10K', '10K': '5K', '5K': '5K'}[event]
             factor = (DISTANCES[check] / DISTANCES[event]) ** 1.06

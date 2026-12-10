@@ -1,6 +1,6 @@
 """Optional local Garmin Connect delivery. No password or token passes through Streamlit."""
 from contextlib import closing
-from datetime import timedelta
+from datetime import date, timedelta
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -11,6 +11,8 @@ import streamlit as st
 from connections import sync_lock
 from garmin_workouts import build_steps, workout_name, INTERVALS
 from mechanics import MILE
+from adaptive import scheduled_target
+from execution import save_plan, clear_plan
 
 
 class Conflict(Exception):
@@ -48,7 +50,36 @@ def ledger(directory):
     return db
 
 
-def upcoming(directory, device, today, runs):
+def obsolete(directory, device, rest_dates):
+    """Only consider known dashboard workouts on explicitly non-running dates."""
+    with closing(ledger(directory)) as db:
+        items = db.execute('SELECT day,workout,options FROM sent WHERE device=? AND workout IS NOT NULL ORDER BY day',
+                           (device,)).fetchall()
+    return {date.fromisoformat(day): (wid, json.loads(options).get('session','Run'))
+            for day,wid,options in items if date.fromisoformat(day) in rest_dates}
+
+
+def remove_entry(directory, api, device, day, wid, rest_dates):
+    with sync_lock(), closing(ledger(directory)) as db:
+        if day not in rest_dates or obsolete(directory,device,rest_dates).get(day,(None,))[0]!=wid:
+            raise Conflict('The calendar changed. Refresh the preview.')
+        if device not in [d.device_id for d in api.devices() if is_955(d)]:
+            raise Conflict('Refresh your Forerunner 955 selection.')
+        entries = [e for e in api.scheduled(day.year,day.month) if e.day==day and e.workout_id==wid]
+        if len(entries)>1:
+            raise Conflict('Duplicate schedule entries. Check Garmin Connect before making changes.')
+        if entries:
+            entry=entries[0]
+            if not entry.schedule_id or api.get_workout(wid).description != f'Running Mechanics Lab | {day.isoformat()}':
+                raise Conflict('Could not verify ownership of this calendar entry. No changes made.')
+            api.unschedule(entry.schedule_id)
+        clear_plan(directory, day, include_garmin=True)
+        with db:
+            db.execute('DELETE FROM sent WHERE device=? AND day=? AND workout=?', (device,day.isoformat(),wid))
+        return 'Removed from Garmin calendar' if entries else 'Already absent from Garmin calendar'
+
+
+def upcoming(directory, device, today, runs, anchor=None, switch=None, effort_dates=()):
     batch = []
     with closing(ledger(directory)) as db:
         for day, (session, miles, km) in sorted(runs.items()):
@@ -59,13 +90,16 @@ def upcoming(directory, device, today, runs):
             options = json.loads(row[0]) if row else {}
             if options.get('session') != session:
                 options = {}
-            steps = build_steps(session, miles, tuple(options.get('target', ['open', 0, 0])),
+            target = tuple(options.get('target', scheduled_target(session, anchor, day, switch)))
+            if day in effort_dates:
+                target = ('open', 0, 0)
+            steps = build_steps(session, miles, target,
                                 km, options.get('warm', 1.), options.get('cool', 1.))
             batch.append((day, workout_name(day, session, miles), steps))
     return batch
 
 
-def publish(directory, api, device, batch, runs):
+def publish(directory, api, device, batch, runs, effort_dates=()):
     """Checkpoint creation before scheduling, and scheduling before the device push."""
     results = []
     with sync_lock(), closing(ledger(directory)) as db:
@@ -92,6 +126,7 @@ def publish(directory, api, device, batch, runs):
                 wid = found[0].workout_id
             scheduled = bool(wid and any(e.workout_id == wid for e in entries))
             if scheduled and previous == digest and pushed:
+                save_plan(directory, day, runs[day][0], steps, 'Garmin')
                 results.append(f'{day} · Already scheduled')
                 continue
             if not wid:
@@ -112,6 +147,12 @@ def publish(directory, api, device, batch, runs):
                     raise Conflict(f'{day} no longer matches the dashboard entry. No changes made to this workout.')
                 api.update(wid, dto)
             options = dict(session=runs[day][0], target=next(s.target for s in steps if s.intensity == 'active'))
+            if day in effort_dates:
+                prior = json.loads(db.execute('SELECT options FROM sent WHERE device=? AND day=?',key).fetchone()[0])
+                if prior.get('session') == options['session'] and 'target' in prior:
+                    options['target'] = prior['target']
+                else:
+                    options.pop('target', None)
             if options['session'] in INTERVALS:
                 options.update(warm=steps[0].value/MILE, cool=steps[-1].value/MILE)
             with db:
@@ -122,6 +163,7 @@ def publish(directory, api, device, batch, runs):
             api.push_to_device(wid, device_id=device)
             with db:
                 db.execute('UPDATE sent SET pushed=1 WHERE device=? AND day=?', key)
+            save_plan(directory, day, runs[day][0], steps, 'Garmin')
             results.append(f'{day} · Scheduled and queued for watch sync')
     return results
 
@@ -130,7 +172,7 @@ def is_955(device):
     return '955' in f'{device.name} {device.product}'
 
 
-def delivery_panel(directory, today, runs, selected):
+def delivery_panel(directory, today, runs, selected, anchor=None, switch=None, effort_dates=(), rest_dates=()):
     with st.expander('Send to Garmin Connect'):
         st.caption('Optional unofficial Garmin Connect client. It uses private endpoints that may change. Your Personal API key stays separate.')
         try:
@@ -164,10 +206,21 @@ def delivery_panel(directory, today, runs, selected):
             if not choices and not enabled:
                 return
             device = enabled[0] if enabled else st.selectbox('Watch', list(choices), format_func=choices.get)
-            batch = upcoming(directory, device, today, runs)
-            st.caption('Single run uses the preview. Seven-day sync uses the calendar with open targets, retaining previously sent targets for the same session type. Removed dates stay on Garmin until you remove them there.')
+            batch = upcoming(directory, device, today, runs, anchor, switch, effort_dates)
+            st.caption('Single send uses the preview. Batch sync retains targets for the same date and session type unless an effort override is active. Recheck custom targets after moving a workout.')
+            stale = obsolete(directory, device, rest_dates)
+            if stale:
+                st.warning('Previously sent dates are now rest days. Sync replacement workouts first. Removing an entry keeps its workout in the Garmin library.')
+                day_to_remove = st.selectbox('Review old Garmin date', list(stale),
+                    format_func=lambda d: f'{d:%b %d, %Y} · {stale[d][1]}')
+                if st.button(f'Remove {day_to_remove:%b %d} from Garmin calendar'):
+                    result = remove_entry(directory, workouts, device, day_to_remove, stale[day_to_remove][0], rest_dates)
+                    st.session_state.watch_result = [f'{day_to_remove} · {result}']
+                    st.rerun()
+            from workout_view import format_target
             for day, name, steps in batch:
-                st.write(f'{day:%a, %b %d} · {name} · {len(steps)} steps')
+                target = next(s.target for s in steps if s.intensity=='active')
+                st.write(f'{day:%a, %b %d} · {name} · {len(steps)} steps · {format_target(target)}')
             single = selected and st.button('Send selected run to 955')
             week = st.button('Sync next 7 days', disabled=not batch)
             enable = not enabled and st.button('Enable 7-day sync on open and plan changes', disabled=not batch)
@@ -180,8 +233,8 @@ def delivery_panel(directory, today, runs, selected):
             if single or week or automatic:
                 st.session_state.watch_attempt = signature
                 with st.spinner('Checking the Garmin calendar and sending runs…'):
-                    result = publish(directory, workouts, device, [selected] if single else batch, runs)
-                st.session_state.watch_attempt = (device, today, repr(upcoming(directory, device, today, runs)))
+                    result = publish(directory, workouts, device, [selected] if single else batch, runs, () if single else effort_dates)
+                st.session_state.watch_attempt = (device, today, repr(upcoming(directory, device, today, runs, anchor, switch, effort_dates)))
                 st.session_state.watch_result = result
             for message in st.session_state.get('watch_result', []):
                 st.caption(message)

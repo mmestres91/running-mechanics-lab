@@ -11,6 +11,7 @@ from mechanics import (
     METRICS, load, store, decode, matched_comparison,
     load_run_annotations, save_run_annotation, weekly_mileage,
 )
+from phase_view import report
 from coach_view import render_coach, show_durability, show_equipment, show_intensity, show_races
 from performance import pace_histogram, repeat_routes
 from garmin_sync import sync
@@ -20,9 +21,10 @@ from strength import FOCUS, history, schedule, strength_log, strength_summary
 from strava_sync import strava_panel, imported_runs
 from connections import restore, remember, forget_connections, sync_step, sync_lock
 
-st.set_page_config(page_title='Running Mechanics Lab',page_icon=':material/directions_run:',layout='wide')
-st.title(':primary[:material/directions_run:] Running Mechanics Lab', anchor=False)
 DATA=Path(os.getenv('RUNNING_DATA_DIR','data')); DATA.mkdir(parents=True,exist_ok=True)
+st.set_page_config(page_title='Running Mechanics Lab', page_icon=':material/directions_run:', layout='wide',
+                   initial_sidebar_state='collapsed' if any(DATA.glob('*.fit')) else 'auto')
+st.title(':primary[:material/directions_run:] Running Mechanics Lab', anchor=False)
 today = pd.Timestamp.now(tz='America/New_York').date()
 saved = restore(DATA)
 sync_panel = st.sidebar.expander('Automatic sync', expanded=not saved)
@@ -74,6 +76,7 @@ with st.sidebar.expander('Garmin sync & file import', expanded=not any(DATA.glob
     st.caption('Files stay on this computer. Do not commit data or credentials.')
 @st.cache_data(show_spinner='Decoding activities…')
 def cached_load(directory,signature):
+    """Include FIT session peaks, effort and threshold settings."""
     runs, errors = load(directory, summarize_records=pace_histogram)
     routes = repeat_routes(runs) if 'route_sample' in runs else {}
     return runs.drop(columns=['route_sample'], errors='ignore'), errors, routes
@@ -100,7 +103,8 @@ with sync_panel:
         added = sync_step('Weather', lambda: fetch_weather(DATA, df))
         if added is not None:
             st.caption(f'{added} new weather records')
-st.sidebar.header('Run analysis filters')
+filters = st.sidebar.expander('Run analysis filters', icon=':material/tune:')
+filters.caption('Applies to matched runs, charts and activity details. Coaching uses your full history.')
 # Convert UTC timestamp to user's local analysis date; retain original timestamp for ordering.
 weather_runs = df[['id', 'date', 'weather_cell']].copy()
 histograms = df.set_index('id').pace_seconds.to_dict()
@@ -117,12 +121,16 @@ for run_id, local in load_run_annotations(DATA).items():
 for run_id, route_label in routes.items():
     if not annotations.get(run_id, {}).get('route'):
         annotations.setdefault(run_id, {})['route'] = route_label
-coach, calendar, performance, health, activities = st.tabs([
-    'Today', 'Training plan', 'Performance', 'Recovery', 'Activities',
+coach, calendar, race_hub, performance, health, activities = st.tabs([
+    'Today', 'Training plan', 'Race', 'Performance', 'Recovery', 'Activities',
 ])
+with race_hub:
+    marathon_tab, race_view, checkpoints, reviews, goal_tab = st.tabs([
+        'Readiness', 'Forecast', 'Benchmarks', 'Weekly review', 'Goal & splits',
+    ])
 with performance:
-    pace, trend, compare, training, race_view = st.tabs([
-        'Matched runs', 'Trends', 'Before / after', 'Training insights', 'Race outlook',
+    pace, trend, compare, training = st.tabs([
+        'Matched runs', 'Trends', 'Before / after', 'Training insights',
     ])
 with activities:
     detail, lifting, export = st.tabs(['Run detail', 'Strength', 'Export & quality'])
@@ -178,7 +186,7 @@ with health:
         if sum(item['flag'] for item in recovery.values()) >= 2:
             st.warning('Several recovery measures have shifted. Consider holding off on adding miles and review how you feel before your next hard run.')
         st.caption('Seven-day medians are compared with the prior 28 days. Flags indicate resting heart rate above the 75th percentile or HRV or sleep score below the 25th. Comparisons require 4 recent and 14 earlier readings, with one today or yesterday.')
-    st.subheader('Running and strength by week')
+    st.subheader('Running and strength by week', anchor=False)
     log = df.loc[df.date.dt.date <= today].set_index('date').resample('W-MON', closed='left', label='left')
     summary = log.agg({'distance_mi': 'sum', 'duration_min': 'sum', 'id': 'size'})
     summary['Longest run'] = log.distance_mi.max()
@@ -197,16 +205,18 @@ with health:
     st.dataframe(summary.tail(12).iloc[::-1].round(1), alt='Weekly running mileage and recorded training time, including synced strength sessions.')
     st.caption('Weeks start Monday. Mileage includes runs and races only. Minutes use recorded durations. Overlapping entries can inflate total time. The planning range reflects logged history and does not measure training load or predict injury.')
 
+outdoor_cells = weather_runs.sort_values('date').weather_cell.dropna()
 with coach:
     render_coach(df, today, annotations, weeks, recent_miles, baseline, recovery, pace_label, DATA,
-                 calendar, race_view, pace, lifts, plans, synced)
-with race_view:
+                 calendar, race_view, pace, lifts, plans, synced, marathon_tab, checkpoints, reviews, goal_tab,
+                 outdoor_cells.iloc[-1] if not outdoor_cells.empty else None)
+with goal_tab:
     show_races(df, annotations)
 
 lo,hi=df.date.min().date(),df.date.max().date()
-period=st.sidebar.date_input('Activity dates',(lo,hi),min_value=lo,max_value=hi)
+period=filters.date_input('Activity dates',(lo,hi),min_value=lo,max_value=hi)
 if len(period)!=2: st.stop()
-surfaces=st.sidebar.multiselect('Garmin activity subtype',sorted(df.surface.unique()),default=sorted(df.surface.unique()))
+surfaces=filters.multiselect('Garmin activity subtype',sorted(df.surface.unique()),default=sorted(df.surface.unique()))
 def pace_seconds(value):
     minutes, separator, seconds = value.strip().partition(':')
     if not separator or not minutes.isdecimal() or len(seconds) != 2 or not seconds.isdecimal():
@@ -218,7 +228,7 @@ def pace_seconds(value):
 
 
 default_cutoffs = ('6:08', '6:31', '6:58', '7:45', '9:01')
-with st.sidebar.expander('Edit pace zone cutoffs'):
+with st.sidebar.expander('Pace zone cutoffs'):
     st.caption('Defaults from your Strava 20:01 5K profile. Edits apply to this session.')
     cutoff_text = [
         st.text_input(f'Z{6-i} / Z{5-i} cutoff (min/mi)', default)
@@ -229,7 +239,7 @@ try:
     if sorted(set(cutoffs)) != cutoffs:
         raise ValueError('Zone cutoffs must increase from fastest to slowest.')
 except ValueError as exc:
-    st.sidebar.error(str(exc))
+    st.error(str(exc))
     st.stop()
 
 zone_names = ['Z6', 'Z5', 'Z4', 'Z3', 'Z2', 'Z1']
@@ -240,22 +250,22 @@ zone_ranges = [
     f'> {cutoff_labels[-1]}',
 ]
 zone_labels = dict(zip(zone_names, zone_ranges))
-zone = st.sidebar.selectbox(
+zone = filters.selectbox(
     'Average pace zone', ['All zones', *reversed(zone_names)],
     format_func=lambda name: f'{name} · {zone_labels[name]}/mi' if name in zone_labels else name,
 )
-pace_lo = st.sidebar.text_input('Fastest pace (min/mi)', '5:00' if zone == 'All zones' else '', key=f'fastest_{zone}')
-pace_hi = st.sidebar.text_input('Slowest pace (min/mi)', '15:00' if zone == 'All zones' else '', key=f'slowest_{zone}')
+pace_lo = filters.text_input('Fastest pace (min/mi)', '5:00' if zone == 'All zones' else '', key=f'fastest_{zone}')
+pace_hi = filters.text_input('Slowest pace (min/mi)', '15:00' if zone == 'All zones' else '', key=f'slowest_{zone}')
 try:
     fastest = pace_seconds(pace_lo) if pace_lo.strip() else 0
     slowest = pace_seconds(pace_hi) if pace_hi.strip() else float('inf')
     if fastest > slowest:
         raise ValueError('Fastest pace must be less than or equal to slowest pace.')
 except ValueError as exc:
-    st.sidebar.error(str(exc))
+    st.error(str(exc))
     st.stop()
 
-max_climb=st.sidebar.number_input('Max ascent per mile (m; 0 = no limit)',min_value=0.0,value=0.0,step=5.0)
+max_climb=filters.number_input('Max ascent per mile (m; 0 = no limit)',min_value=0.0,value=0.0,step=5.0)
 pace_secs = df.pace_min_mi * 60
 # Shared cutoffs start the slower zone, except the Z2 / Z1 cutoff belongs to Z2.
 zone_boundaries = [pace_secs < cutoff for cutoff in cutoffs[:-1]]
@@ -322,19 +332,21 @@ def run_hover_template(metric):
 with trend:
     matching_summary(f)
     st.caption('Each point is one activity; rolling median uses the last five matching runs. Missing fields are not treated as zero.')
-    selected=st.multiselect('Mechanics metrics',list(METRICS),default=list(METRICS)[:5],format_func=METRICS.get)
+    selected=st.multiselect('Mechanics metrics',list(METRICS),default=['hr_bpm','cadence_spm'],format_func=METRICS.get)
     for m in selected:
         v=f[['date',m]].dropna()
         if v.empty: st.caption(f'{METRICS[m]}: not recorded'); continue
         fig = go.Figure()
         add_metric_trend(fig, v, m)
         fig.update_layout(title=METRICS[m], height=300, margin=dict(t=45, b=10))
-        st.plotly_chart(fig)
+        st.plotly_chart(fig, alt=f'{METRICS[m]} by activity date with a five-run rolling median.')
 with pace:
     conditions = cached_weather(DATA)
     eligible = weather_runs[weather_runs.id.isin(f.id) & weather_runs.weather_cell.notna()]
     pending = eligible[~eligible.id.isin(conditions)]
-    with st.expander('Outdoor weather'):
+    chart_area = st.container()
+    weather_tools = st.container()
+    with weather_tools.expander('Outdoor weather'):
         st.caption('Hourly estimates from [Open-Meteo](https://open-meteo.com/) use the nearest hour to the start. Fetching sends coordinates rounded to 0.1° and date ranges. Results are saved locally.')
         if st.button(f'Fetch weather for {len(pending)} runs', disabled=pending.empty):
             try:
@@ -347,14 +359,15 @@ with pace:
         st.caption(f'{eligible.id.isin(conditions).sum()} of {len(eligible)} matched GPS runs have weather. Indoor runs are excluded from lookup.')
     weather_matches = f
     temperatures = f.id.map({key: value[0] for key, value in conditions.items()})
-    if temperatures.notna().any() and st.toggle('Compare runs by outdoor temperature'):
+    if temperatures.notna().any() and weather_tools.toggle('Compare runs by outdoor temperature'):
         low = floor(temperatures.min())
         high = max(low + 1, ceil(temperatures.max()))
-        limits = st.slider('Temperature at start (°F)', low, high, (low, high))
+        limits = weather_tools.slider('Temperature at start (°F)', low, high, (low, high))
         weather_matches = f[temperatures.between(*limits)]
         st.caption('Both charts include only runs with weather in this range.')
-    matching_summary(weather_matches)
-    m=st.selectbox('Metric',list(METRICS),format_func=METRICS.get,key='pace_metric')
+    with chart_area:
+        metric_picker, zone_picker = st.columns([1, 1.5], vertical_alignment='bottom')
+    m=metric_picker.selectbox('Metric',list(METRICS),format_func=METRICS.get,key='pace_metric')
     points = weather_matches.dropna(subset=[m]).assign(
         weather=lambda rows: rows.id.map(lambda run_id: weather_label(conditions.get(run_id))),
         pace_display=lambda rows: rows.pace_min_mi.mul(60).map(pace_label),
@@ -370,15 +383,17 @@ with pace:
     if points.empty:
         st.info('The matching runs have no data for this metric.')
     else:
-        st.subheader('Matched runs over time')
-        st.caption('Hover over a point for run details. Stars mark races. Add names and race labels in Run detail.')
-        st.caption('Each line shows the rolling median of up to five runs in the same zone and subtype, starting with the second recorded value.')
+        chart_area.caption('Stars mark races. Lines show the five-run median by subtype. Hover for details.')
+        zones = [z for z in reversed(zone_names) if points.pace_zone.eq(z).any()]
+        selected_zone = zone_picker.segmented_control('Show pace zone', ['All', *zones],
+                                             default=max(zones, key=lambda z: points.pace_zone.eq(z).sum()),
+                                             key='chart_zone') or 'All'
         palette = px.colors.qualitative.Plotly
         subtype_colors = {
             subtype: palette[i % len(palette)]
             for i, subtype in enumerate(sorted(df.surface.unique()))
         }
-        for pace_zone in reversed(zone_names):
+        for pace_zone in zones if selected_zone == 'All' else [selected_zone]:
             zone_points = points[points.pace_zone == pace_zone]
             if zone_points.empty:
                 continue
@@ -390,8 +405,9 @@ with pace:
                 xaxis_title='Run date', yaxis_title=METRICS[m],
                 legend_title='Activity subtype', height=320,
             )
-            st.plotly_chart(time_chart, key=f'matched_runs_over_time_{pace_zone}')
+            chart_area.plotly_chart(time_chart, key=f'matched_runs_over_time_{pace_zone}', alt=f'{METRICS[m]} trends by activity subtype in {pace_zone}. Stars mark races.')
 
+        matching_summary(weather_matches)
         st.subheader('Matched runs by pace')
         fig = px.scatter(
             points, x='pace_min_mi', y=m, color='pace_zone', symbol='surface',
@@ -416,21 +432,22 @@ with pace:
         ))
         fig.update_xaxes(tickvals=[sec / 60 for sec in tick_seconds],
                          ticktext=[pace_label(sec) for sec in tick_seconds])
-        st.plotly_chart(fig)
+        st.plotly_chart(fig, alt=f'{METRICS[m]} by average pace, zone and activity subtype.')
     st.caption('Zones use Garmin whole-run average pace. Use the sidebar filters to narrow the pace range or activity subtypes.')
 with compare:
     cut=st.date_input('Form change / comparison date',f.date.iloc[len(f)//2].date(),min_value=lo,max_value=hi)
     rows=[]
     for m,label in METRICS.items():
         a,b,d,n1,n2=matched_comparison(f,m,pd.Timestamp(cut)); rows.append({'Metric':label,'Before median':a,'After median':b,'Delta':d,'Before n':n1,'After n':n2})
-    st.dataframe(pd.DataFrame(rows).round(2),hide_index=True)
+    st.dataframe(pd.DataFrame(rows).round(2),hide_index=True,alt='Changes in median mechanics before and after the selected date.')
     st.caption('Compare medians at your selected pace and terrain. Small samples, device changes, fatigue and workout type can confound results. Deltas are not diagnoses or automatic improvement scores.')
 with detail:
-    chosen=st.selectbox('Activity',f.id.tolist()[::-1],format_func=lambda k: f.loc[f.id==k,'date'].iloc[0].strftime('%Y-%m-%d %H:%M')+' • '+f'{f.loc[f.id==k,"distance_mi"].iloc[0]:.2f} mi')
+    labels = {r.id: f"{r.date:%b %d, %Y} · {annotations.get(r.id, {}).get('name') or r.surface} · {r.distance_mi:.2f} mi · {r.date:%H:%M}" for r in f.itertuples()}
+    chosen = st.selectbox('Activity', list(labels)[::-1], format_func=labels.get)
     annotation = annotations.get(chosen, {})
     if annotation.get('strava_id'):
         st.link_button('View activity on Strava', 'https://www.strava.com/activities/' + annotation['strava_id'])
-    with st.form(f'run_annotation_{chosen}'):
+    with st.expander('Edit run details, effort and equipment'), st.form(f'run_annotation_{chosen}'):
         name = st.text_input('Run name', value=annotation.get('name', ''), max_chars=120)
         is_race = st.checkbox('Race day', value=annotation.get('is_race', False))
         effort = st.number_input('Perceived effort (1–10)', min_value=1, max_value=10, step=1,
@@ -446,16 +463,18 @@ with detail:
             else:
                 st.rerun()
     _,rec=decode(DATA/(chosen+'.fit'))
+    selected_run = df.loc[df.id == chosen].iloc[0]
+    report(DATA, selected_run, rec, annotation, (df.date.dt.date == selected_run.date.date()).sum() == 1)
     if rec.empty: st.info('No moving record-level samples.')
     else:
         show_durability(rec)
         m=st.selectbox('Record-level metric',list(METRICS)+['pace_min_mi','elevation_m'],format_func=lambda x: METRICS.get(x,x),key='detail_metric')
-        st.plotly_chart(px.line(rec,x='distance_mi' if rec.distance_mi.notna().any() else 'timestamp',y=m,labels={m:METRICS.get(m,m)}))
+        st.plotly_chart(px.line(rec,x='distance_mi' if rec.distance_mi.notna().any() else 'timestamp',y=m,labels={m:METRICS.get(m,m)}), alt=f'{METRICS.get(m,m)} throughout the selected run.')
         st.caption('Record samples may be irregular; missing values and pauses are not interpolated.')
 with export:
     st.subheader('Metric availability')
-    st.dataframe(pd.DataFrame({'Metric':list(METRICS.values()),'Runs with data':[int(f[m].notna().sum()) for m in METRICS]}),hide_index=True)
+    st.dataframe(pd.DataFrame({'Metric':list(METRICS.values()),'Runs with data':[int(f[m].notna().sum()) for m in METRICS]}),hide_index=True,alt='Matching runs with data for each metric.')
     safe=f.drop(columns=['id']).copy(); safe['date']=safe.date.dt.date
     st.download_button('Download filtered activity CSV',safe.to_csv(index=False),'running_mechanics.csv','text/csv')
-    st.dataframe(safe,hide_index=True)
+    st.dataframe(safe,hide_index=True,alt='Matching activities and metrics included in the export.')
     st.caption('FIT files may contain GPS routes, device identifiers and other private information. CSV omits routes and exact times but still contains personal performance data.')

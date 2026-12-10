@@ -70,7 +70,7 @@ def race_focus(goal, today, runs, race_ids, pace_label, banner):
     seconds = goal['seconds']
     miles = distance * 1000 / MILE
     graphic, description = race_banner(goal['name'], day, left, elapsed(seconds), pace_label(seconds / miles))
-    banner.image(graphic, alt=description, width=900)
+    banner.image(graphic, alt=description, width="stretch")
     with st.expander('Goal splits and progress'):
         splits = {name: elapsed(seconds * km / distance) for name, km in DISTANCES.items() if km <= distance}
         st.write('Even pace  ·  ' + '  ·  '.join(f'{name} {clock}' for name, clock in splits.items()))
@@ -85,7 +85,7 @@ def race_focus(goal, today, runs, race_ids, pace_label, banner):
                 'Race time': races.elapsed_seconds.map(elapsed),
                 'Goal-distance equivalent': projections.map(elapsed),
                 'Gap to goal': gaps.map(lambda gap: ('+' if gap > 0 else '−' if gap < 0 else '') + elapsed(abs(gap))),
-            }), hide_index=True)
+            }), hide_index=True, alt='Race times and equivalent finishes compared with the goal.')
             st.caption('Positive gaps mean slower than goal. Riegel equivalents extrapolate from tagged race times. Short races provide limited evidence of marathon endurance.')
     return left
 
